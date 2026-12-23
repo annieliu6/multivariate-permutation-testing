@@ -1,0 +1,333 @@
+---
+title: "Comparing Two Groups Using Multivariate Permutation Tests"
+output: ioslides_presentation
+author: "Annie Liu and Dingming Yang"
+date: "2026-11-30"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+```
+
+```{r seed}
+set.seed(653750119)
+```
+
+```{r functions}
+EBT <- function(dst, ix, sizes) {
+  n <- sizes[1]
+  m <- sizes[2]
+  ii <- ix[1:n]
+  jj <- ix[(n+1):(n+m)]
+
+  w <- n * m / (n + m)
+  m12 <- mean(dst[ii, jj])
+  m11 <- mean(dst[ii, ii])
+  m22 <- mean(dst[jj, jj])
+
+  return(w * (2 * m12 - m11 - m22))
+}
+
+GBT <- function(dst, ix, sizes, Q=NULL) {
+  n <- sizes[1]
+  m <- sizes[2]
+
+  dst <- dst[ix, ix]
+  labels <- c(rep(1, n), rep(2, m))
+  
+  if (is.null(Q)) Q <- median(dst[upper.tri(dst)])
+
+  edges <- upper.tri(dst) & (dst <= Q)
+  same <- outer(labels, labels, "==")
+  
+  if (sum(edges) == 0) stop("No edges found")
+
+  return(sum(edges & same) / sum(edges))
+}
+
+HT <- function(z, ix, sizes) {
+  n <- sizes[1]
+  m <- sizes[2]
+
+  x <- z[ix[1:n], , drop=FALSE]
+  y <- z[ix[(n+1):(n+m)], , drop=FALSE]
+
+  d <- colMeans(x) - colMeans(y)
+  S <- ((n-1)*cov(x) + (m-1)*cov(y)) / (n+m-2)
+
+  return(as.numeric(n*m/(n+m) * t(d) %*% solve(S) %*% d))
+}
+
+perm_test <- function(x, y, alpha=0.05, B=1000, Q=NULL) {
+  x <- as.matrix(x)
+  y <- as.matrix(y)
+  
+  if (ncol(x) != ncol(y) || nrow(x) < 2 || nrow(y) < 2 || !all(is.finite(x)) || !all(is.finite(y)) ||
+      length(alpha) != 1 || !is.finite(alpha) || alpha <= 0 || alpha >= 1 || 
+      length(B) != 1 || !is.finite(B) || B < 1 || B != floor(B))
+    stop("Invalid Input")
+  
+  z <- rbind(x, y)
+  n <- nrow(z)
+  ix <- 1:n
+  sizes <- c(nrow(x), nrow(y))
+  dst <- as.matrix(dist(z))
+
+  T0 <- c(EBT(dst, ix, sizes), GBT(dst, ix, sizes, Q), HT(z, ix, sizes))
+
+  TPerm <- matrix(0, B, 3)
+  for (b in 1:B) {
+    permindex <- sample(ix)
+    TPerm[b, ] <- c(EBT(dst, permindex, sizes), GBT(dst, permindex, sizes, Q), HT(z, permindex, sizes))
+  }
+
+  P <- numeric(3)
+  for (j in 1:3)
+    P[j] <- mean(c(T0[j], TPerm[, j]) >= T0[j])
+
+  decision <- P < alpha
+  
+  names(T0) <- colnames(TPerm) <- names(P) <- names(decision) <- c("Energy", "Graph", "Hotelling")
+
+  result <- list(statistic=T0, perm=TPerm, p.value=P, decision=decision)
+  class(result) <- "perm_test"
+  
+  return(result)
+}
+
+plot.perm_test <- function(x) {
+  par(mfrow=c(1, 3))
+
+  for (j in 1:3) {
+    hist(x$perm[, j], main=colnames(x$perm)[j], xlab="Test Statistic", xlim=range(c(x$perm[, j], x$statistic[j])))
+    abline(v=x$statistic[j], col="red", lwd=2)
+  }
+
+  par(mfrow=c(1, 1))
+}
+
+summary.perm_test <- function(x) {
+  result <- data.frame(Statistic = x$statistic, PermMean = colMeans(x$perm), PermSD = apply(x$perm, 2, sd),
+                       PValue = x$p.value, Reject = x$decision)
+  return(result)
+}
+
+print.perm_test <- function(x) {
+  result <- data.frame(PValue = x$p.value, Decision = ifelse(x$decision, "Reject H0", "Fail to reject H0"))
+
+  print(result)
+}
+```
+
+```{r data}
+library(palmerpenguins)
+data(penguins)
+
+adelie <- subset(penguins, species == "Adelie" & island %in% c("Dream", "Torgersen"))
+
+adelie <- adelie[, c("island", "bill_length_mm", "bill_depth_mm", "flipper_length_mm", "body_mass_g")]
+adelie <- na.omit(adelie)
+
+adelie$island <- droplevels(adelie$island)
+
+adelie_scaled <- scale(adelie[, -1])
+
+X <- adelie_scaled[adelie$island == "Dream", ]
+Y <- adelie_scaled[adelie$island == "Torgersen", ]
+
+result <- perm_test(X, Y, 0.05, 1000)
+```
+
+
+```{r sex comparisons, include=FALSE}
+measurements <- names(adelie)[-1]
+
+adelie_sex <- subset(penguins, species == "Adelie" & island %in% c("Dream", "Torgersen"))
+adelie_sex <- na.omit(adelie_sex[, c("island", "sex", measurements)])
+
+table(adelie_sex$island, adelie_sex$sex)
+
+z <- scale(adelie_sex[, measurements])
+
+dm <- z[adelie_sex$island == "Dream" & adelie_sex$sex == "male", ]
+df <- z[adelie_sex$island == "Dream" & adelie_sex$sex == "female", ]
+tm <- z[adelie_sex$island == "Torgersen" & adelie_sex$sex == "male", ]
+tf <- z[adelie_sex$island == "Torgersen" & adelie_sex$sex == "female", ]
+
+perm_test(dm, df)
+perm_test(tm, tf)
+perm_test(dm, tm)
+perm_test(df, tf)
+```
+
+```{r relative size, include=FALSE}
+size_data <- adelie_sex
+size_data$size_score <- NA
+size_data$size_band <- NA
+
+for (s in c("female", "male")) {
+  rows <- size_data$sex == s
+
+  scores <- rowMeans(scale(size_data[rows, measurements]))
+
+  size_data$size_score[rows] <- scores
+  size_data$size_band[rows] <- as.character(cut(scores,
+                                                breaks = c(-Inf, quantile(scores, c(1/3, 2/3)), Inf),
+                                                labels = c("Small", "Middle", "Large")))
+}
+```
+
+```{r large share test, include=FALSE}
+islands <- size_data$island
+large <- size_data$size_band == "Large"
+
+obs_diff <- mean(large[islands == "Torgersen"]) - mean(large[islands == "Dream"])
+
+B_size <- 10000
+perm_diff <- numeric(B_size)
+
+for (b in 1:B_size) {
+  for (s in c("female", "male")) {
+    rows <- size_data$sex == s
+    islands[rows] <- sample(islands[rows])
+  }
+
+  perm_diff[b] <- mean(large[islands == "Torgersen"]) - mean(large[islands == "Dream"])
+}
+
+(1 + sum(abs(perm_diff) >= abs(obs_diff) - 1e-12)) / (B_size + 1) # p-value
+```
+
+
+## Motivation
+
+- When comparing two groups, we are often interested in more than one measurement.
+- If we only look at each measurement separately, we might miss overall differences.
+- Our analysis uses three methods that can find differences across multiple measurements at the same time.
+
+
+## Permutation Test and Our Three Methods
+
+**Permutation test:** randomly shuffles group labels to see whether the observed differences could occur by chance.
+
+- **Energy distance test:** compares overall differences within and across the two groups. How different are they overall?
+- **Graph-based test:** looks at whether the two groups mix together or form separate clusters.
+- **Hotelling's T-squared:** compares the average measurements of the two groups.
+
+
+## Real Data: Palmer Penguins
+
+- **Source:** Palmer Station Long-Term Ecological Research, Antarctica, 2007–2009.
+
+- **3 islands and 3 species**
+
+| Island    | Adélie | Chinstrap | Gentoo |
+|:----------|-------:|----------:|-------:|
+| Biscoe    |     44 |         0 |    124 |
+| Dream     |     56 |        68 |      0 |
+| Torgersen |     52 |         0 |      0 |
+
+Do penguins of the same species living on different islands have different physical characteristics?
+
+
+## Because we like cute penguins.
+
+```{r, out.width="70%", fig.align="center"}
+knitr::include_graphics("adelie-liam-quinn.png")
+```
+
+**Who doesn't like cute penguins?**
+
+Photo: [Liam Quinn](https://commons.wikimedia.org/wiki/File:Ad%C3%A9lie_Penguin_chick_looks_happy_just_after_a_feeding_(5917695488).jpg)
+
+
+## Do Adélie penguins differ between Dream and Torgersen?
+
+
+```{r, fig.height=4}
+par(mfrow = c(1, 4))
+
+titles <- c("Bill Length (mm)", "Bill Depth (mm)", "Flipper Length (mm)", "Body Mass (g)")
+
+for (i in 1:4) {
+  boxplot(adelie[[i + 1]] ~ adelie$island, main = titles[i], names = c("Dream", "Torgersen"),
+          col = c("lightblue", "orange"), xlab = "", ylab = "")
+}
+
+par(mfrow = c(1, 1))
+```
+
+What if we consider all four measurements together?
+
+
+## The overall comparison showed no significant island difference
+
+```{r}
+print(result)
+```
+
+$H_0$: Assumption that there is no overall difference in physical characteristics between the two islands. 
+
+The observed differences could reasonably occur by chance.
+
+**Could other factors such as age or sex be hiding a pattern?**
+
+
+## What changed when we separated males and females?
+
+1. **Within each island:** All four physical attributes shows significant different in different gender together.
+
+- **Dream:** 28 males, 27 females.
+- **Torgersen:** 23 males, 24 females.
+
+2. **Between islands:** comparing same sex, we found no statistically significant island difference in either group.
+
+
+**Next question:** Does one island have more birds at the larger end of the size range?
+
+## How we turned four measurements into one size score
+
+1. **Pool both islands within each sex.**
+2. **Standardize each measurement.** Put bill length, bill depth, flipper length, and body mass respectfully on a common scale.
+3. **Average the four standardized values.** Each bird gets one body-size score.(a z-score)
+4. **Rank the scores within each sex and split them equally to large, middle, and small** The lowest third is small, the middle third is medium, and the highest third is large.
+
+
+## Where are the larger penguins?
+
+```{r, fig.height=3}
+par(mfrow = c(1, 2))
+
+breaks <- pretty(range(size_data$size_score), n = 8)
+
+for (island in c("Dream", "Torgersen")) {
+  rows <- size_data$island == island
+
+  hist(size_data$size_score[rows], breaks = breaks, col = "lightblue",
+       main = island, xlab = "Relative Body-Size Score", ylab = "Penguin Count")
+
+  hist(size_data$size_score[rows & large], breaks = breaks, col = "orange", add = TRUE)
+
+  legend("topleft", legend = c("Other", "Large"), fill = c("lightblue", "orange"), bty = "n")
+}
+
+par(mfrow = c(1, 1))
+```
+
+**orange** shows birds in the top third of scores for their sex.
+
+**Large birds:** Dream **15 of 55 (27.3%)**, Torgersen **19 of 47 (40.4%)**.
+
+**Large vs. not large test analysis:** same results (no statistically significant difference between the two islands).
+
+
+## What we learned
+
+- Males and females physical traits differ significantly within the Adelie species.
+- However, the main comparison and the comparisons within each sex gave little evidence of an island difference.
+- In this sample, Torgersen had a higher share of larger birds, which leaves open whether that pattern goess beyond our sample.
+
+
+## AI Use Ackowledgement
+
+ChatGPT was used to debug and learn how to make graphs and visualizations clearer (such as legend location and graph size, and different colors in the same graph), and how to add photos and set up the slides better.

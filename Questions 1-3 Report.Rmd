@@ -1,0 +1,383 @@
+---
+title: "Questions 1-3 Report"
+output: html_document
+author: "Annie Liu, teammate Dingming Yang"
+date: "2026-11-27"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, cache = TRUE)
+```
+
+```{r seed}
+set.seed(653750119)
+```
+
+# Question 1: Implementation
+
+## Three Permutation-Based Two-Sample Tests
+
+### 1. Energy Distance Test
+
+```{r}
+EBT <- function(dst, ix, sizes) {
+  n <- sizes[1]
+  m <- sizes[2]
+  ii <- ix[1:n]
+  jj <- ix[(n+1):(n+m)]
+
+  w <- n * m / (n + m)
+  m12 <- mean(dst[ii, jj])
+  m11 <- mean(dst[ii, ii])
+  m22 <- mean(dst[jj, jj])
+
+  return(w * (2 * m12 - m11 - m22))
+}
+```
+
+This test compares the distances between the two groups with the distances within each group. A larger statistic suggests that the two groups have different distributions. We referenced code from Week 9 to implement this function.
+
+### 2. Graph-Based Two-Sample Test
+
+```{r}
+GBT <- function(dst, ix, sizes, Q=NULL) {
+  n <- sizes[1]
+  m <- sizes[2]
+
+  dst <- dst[ix, ix]
+  labels <- c(rep(1, n), rep(2, m))
+  
+  if (is.null(Q)) Q <- median(dst[upper.tri(dst)])
+
+  edges <- upper.tri(dst) & (dst <= Q)
+  same <- outer(labels, labels, "==")
+  
+  if (sum(edges) == 0) stop("No edges found")
+
+  return(sum(edges & same) / sum(edges))
+}
+```
+
+This test connects observations if their distance is $\leq Q$. We used the median of all pairwise distances as the default value for Q. It calculates the proportion of edges that connect observations from the same group. A larger statistic suggests that the two groups are more separated. We followed the formulas in the Final Project PDF to implement this function.
+
+### 3. Hotelling’s T-square test
+
+```{r}
+HT <- function(z, ix, sizes) {
+  n <- sizes[1]
+  m <- sizes[2]
+
+  x <- z[ix[1:n], , drop=FALSE]
+  y <- z[ix[(n+1):(n+m)], , drop=FALSE]
+
+  d <- colMeans(x) - colMeans(y)
+  S <- ((n-1)*cov(x) + (m-1)*cov(y)) / (n+m-2)
+
+  return(as.numeric(n*m/(n+m) * t(d) %*% solve(S) %*% d))
+}
+```
+
+This test compares the means of the two groups while also considering their covariance. The function recalculates the means and pooled covariance matrix for each permutation. We followed the formula in the Final Project PDF to implement it.
+
+
+## Permutation Test
+
+### perm_test()
+
+```{r}
+perm_test <- function(x, y, alpha=0.05, B=1000, Q=NULL, method="euclidean") {
+  x <- as.matrix(x)
+  y <- as.matrix(y)
+  
+  if (ncol(x) != ncol(y) || nrow(x) < 2 || nrow(y) < 2 || !all(is.finite(x)) || !all(is.finite(y)) ||
+      length(alpha) != 1 || !is.finite(alpha) || alpha <= 0 || alpha >= 1 || 
+      length(B) != 1 || !is.finite(B) || B < 1 || B != floor(B))
+    stop("Invalid Input")
+  
+  z <- rbind(x, y)
+  n <- nrow(z)
+  ix <- 1:n
+  sizes <- c(nrow(x), nrow(y))
+  dst <- as.matrix(dist(z, method))
+
+  T0 <- c(EBT(dst, ix, sizes), GBT(dst, ix, sizes, Q), HT(z, ix, sizes))
+
+  TPerm <- matrix(0, B, 3)
+  for (b in 1:B) {
+    permindex <- sample(ix)
+    TPerm[b, ] <- c(EBT(dst, permindex, sizes), GBT(dst, permindex, sizes, Q), HT(z, permindex, sizes))
+  }
+
+  P <- numeric(3)
+  for (j in 1:3)
+    P[j] <- mean(c(T0[j], TPerm[, j]) >= T0[j])
+
+  decision <- P < alpha
+  
+  names(T0) <- colnames(TPerm) <- names(P) <- names(decision) <- c("Energy", "Graph", "Hotelling")
+
+  result <- list(statistic=T0, perm=TPerm, p.value=P, decision=decision)
+  class(result) <- "perm_test"
+  
+  return(result)
+}
+```
+
+Following the Week 9 lecture, we implemented a perm_test() function to compare two multivariate samples using the energy distance test, graph-based two-sample test, and Hotelling's T-square test.
+
+1. Calculate the observed test statistics for all three methods.
+
+2. Pool the observations and randomly shuffle their group assignments B times, keeping the original sample sizes fixed. For each permutation, recalculate all three test statistics to get their permutation distributions.
+
+3. Calculate the permutation p-values by comparing the observed statistics with the permuted statistics. For each test, the permutation p-value is $$p = \frac{1 + \sum_{b=1}^{B} I(T_b \ge T_{\mathrm{obs}})}{B+1}$$
+
+We used $\alpha = 0.05$ as the significance level and reject the null hypothesis when $p < \alpha$. The distance metric can be changed for Question 3, which the default being `euclidean`. The function returns the observed statistics, permutation distributions, p-values, and decisions for all three tests.
+
+We assigned the class "perm_test" to the result so that R can automatically use our plot(), summary(), and print() methods.
+
+### plot()
+
+```{r}
+plot.perm_test <- function(x) {
+  par(mfrow=c(1, 3))
+
+  for (j in 1:3) {
+    hist(x$perm[, j], main=colnames(x$perm)[j], xlab="Test Statistic", xlim=range(c(x$perm[, j], x$statistic[j])))
+    abline(v=x$statistic[j], col="red", lwd=2)
+  }
+
+  par(mfrow=c(1, 1))
+}
+```
+
+plot() displays histograms of the permutation distributions for all three tests side by side. The red line is the observed test statistic for each test. We noticed that some observed statistics are outside the range of their permutation distribution, so we used xlim to make sure it is always visible.
+
+### summary()
+
+```{r}
+summary.perm_test <- function(x) {
+  result <- data.frame(Statistic = x$statistic, PermMean = colMeans(x$perm), PermSD = apply(x$perm, 2, sd),
+                       PValue = x$p.value, Reject = x$decision)
+  return(result)
+}
+```
+
+summary() returns a table showing the observed test statistic, mean and standard deviation of the permutation distribution, p-value, and decision for each of the three tests. We used colMeans() to calculate the means and apply() with sd() to calculate the standard deviations.
+
+### print()
+
+```{r}
+print.perm_test <- function(x) {
+  result <- data.frame(PValue = x$p.value, Decision = ifelse(x$decision, "Reject H0", "Fail to reject H0"))
+
+  print(result)
+}
+```
+
+print() displays the p-value and decision (whether we reject or fail to reject the null hypothesis) for each test.
+
+### Test run
+
+```{r}
+x <- matrix(rnorm(100), 25, 4)
+y <- matrix(rnorm(100, mean=0.5), 25, 4)
+
+result <- perm_test(x, y)
+
+plot(result)
+summary(result)
+print(result)
+```
+
+
+# Question 2: Comparison by Simulation Experiments
+
+We will conduct 500 Monte Carlo simulations for each scenario to compare the type I error and power of the three tests.
+
+```{r}
+sim_test <- function(M=500, B=100, n=50, m=50, d=4, alpha=0.05, method="euclidean") {
+
+  results <- matrix(0, 3, 3)
+  rownames(results) <- c("Energy", "Graph", "Hotelling")
+  colnames(results) <- c("null", "mean", "covariance")
+
+  for (s in colnames(results)) {
+
+    reject <- matrix(0, M, 3)
+
+    for (i in 1:M) {
+      x <- matrix(rnorm(n*d), n, d)
+      
+      if (s == "null") y <- matrix(rnorm(m*d), m, d)
+      else if (s == "mean") y <- matrix(rnorm(m*d, mean=0.5), m, d)
+      else y <- matrix(rnorm(m*d, sd=sqrt(2)), m, d)
+
+      fit <- perm_test(x, y, alpha, B, NULL, method)
+      reject[i, ] <- fit$decision
+    }
+
+    results[, s] <- colMeans(reject)
+  }
+  
+  return(results)
+}
+```
+
+We use `sim_test()` to generate two independent multivariate samples X and Y, for three scenarios:
+
+1. Equal distributions (null hypothesis): both groups follow the same multivariate normal distribution, $X,Y \sim N_4(0,I_4)$.
+
+2. Different means: $X \sim N_4(0,I_4)$ and $Y \sim N_4(\mu,I_4)$, where $\mu = (0.5,0.5,0.5,0.5)$.
+
+3. Different covariances: $X \sim N_4(0,I_4)$ and $Y \sim N_4(0,2I_4)$.
+
+The function helps evaluate power and type I error by calculating how often each test rejects the null for each scenario:
+
+$$\text{Rejection Rate}=\frac{\text{Number of rejections}}{M}$$
+
+We chose four dimensions ($d=4$) to match the four numerical measurements in our planned Palmer Penguins analysis.
+
+We will start with sample sizes $n=m=50$, $B=100$ permutations per test, and significance level of $\alpha=0.05$.
+
+```{r}
+n <- 50
+m <- 50
+alpha <- 0.05
+B <- 100
+M <- 500
+d <- 4
+```
+
+```{r, cache=TRUE}
+results <- sim_test(M, B)
+results
+```
+
+The rejection rate estimates the type I error rate when the null hypothesis is true, which should be around 0.05.
+
+It estimates power when an alternative hypothesis is true, which is the probability of rejecting the null. A higher power means the test is better at detecting the differences between the distributions.
+
+```{r}
+barplot(results, beside = TRUE,
+        col = c("steelblue", "seagreen3", "darkorange"),
+        ylim = c(0, 1), ylab = "Rejection Rate",
+        legend.text = TRUE)
+
+abline(h = 0.05, lty = 2)
+```
+
+Under the null scenario, rejection rate is the type I error. The type I error rates of all three tests are relatively close to 0.05, although the graph-based test has a slightly higher rate of 0.076.
+
+Under the mean shift scenario, rejection rate is the power. All three tests have high power, with Hotelling's T-square having the highest power of 0.992. This makes sense because Hotelling's T-square focuses on differences in means.
+
+Under the covariance shift scenario, rejection rate is the power. The graph-based test has the highest power by far of 0.798, followed by the energy distance test at 0.442. Hotelling's T-square has very low power since the two groups have the same mean.
+
+Overall, all three tests perform well when the means are different, but the energy distance and graph-based tests are better at detecting differences in covariance.
+
+
+# Question 3: Sensitivity Analysis
+
+We will also check how changing some settings affects the results. Annie will compare different numbers of permutations B, and Dingming will compare L1 and L2 distances. The other settings will stay the same so we can compare the results fairly.
+
+## Impact of number of permutations B
+
+Annie compared the difference between 50, 100, 200, 500, and 1000 permutations.
+
+```{r, cache=TRUE}
+results_B <- list()
+
+results_B[["B=50"]] <- sim_test(M, 50)
+results_B[["B=100"]] <- results
+results_B[["B=200"]] <- sim_test(M, 200)
+results_B[["B=500"]] <- sim_test(M, 500)
+results_B[["B=1000"]] <- sim_test(M, 1000)
+
+results_B
+```
+
+
+```{r}
+par(mfrow = c(1, 3))
+
+for (s in c("null", "mean", "covariance")) {
+  rates <- cbind(results_B[["B=50"]][, s], results_B[["B=100"]][, s], results_B[["B=200"]][, s], 
+                 results_B[["B=500"]][, s], results_B[["B=1000"]][, s])
+
+  matplot(c(50, 100, 200, 500, 1000), t(rates), type = "b",
+          col = c("steelblue", "seagreen3", "darkorange"),
+          pch = 1:3, lty = 1, xaxt = "n",
+          xlab = "B", ylab = "Rejection Rate", main = s)
+  
+  axis(1, at = c(50, 100, 200, 500, 1000), cex.axis = 0.7)
+
+  if (s == "null") abline(h = 0.05, lty = 2)
+
+  legend("right", legend = rownames(rates),
+         col = c("steelblue", "seagreen3", "darkorange"),
+         pch = 1:3, lty = 1, cex = 0.7)
+}
+
+par(mfrow = c(1, 1))
+```
+
+Under the null scenario, the Type I error rates fluctuate as B increases, but there is no clear trend.
+
+Under the mean shift scenario, all three tests have high power, and increasing B does not seem to improve power much after $B=100$.
+
+Under the covariance shift scenario, for all values of B, the graph-based test still has the highest power and Hotelling's $T^2$ still has the lowest power. Increasing B does not seem to improve power much after $B=200$.
+
+Overall, the results are similar to what we found for Question 2. A larger B could give more precise p-values but takes longer to run, and there seems to be little improvement after $B=200$. Some of the differences in rejection rates might be due to randomness, since we generated different samples for each value of B.
+
+
+## Impact of distance metrics
+
+Dingming used the same simulated datasets and permutations to compare Manhattan ($L_1$) and Euclidean ($L_2$) distances at $B=1000$ and calculated the difference in rejection rates ($L_1-L_2$). For each distance metric, $Q$ was recalculated using the median of the pairwise distances.
+
+```{r, cache=TRUE}
+set.seed(428)
+results_L1 <- sim_test(M, 1000, method="manhattan")
+
+set.seed(428)
+results_L2 <- sim_test(M, 1000, method="euclidean")
+
+results_L1
+results_L2
+
+results_L1 - results_L2 # difference
+```
+
+```{r}
+par(mfrow = c(1, 3))
+
+for (s in c("null", "mean", "covariance")) {
+  rates <- rbind(L1 = results_L1[, s], L2 = results_L2[, s])
+
+  barplot(rates, beside = TRUE,
+          col = c("lightblue", "orange"),
+          ylim = c(0, 1), ylab = "Rejection Rate",
+          main = s, legend.text = TRUE)
+
+  if (s == "null") abline(h = 0.05, lty = 2)
+}
+
+par(mfrow = c(1, 1))
+```
+
+Under the null scenario, $L_1$ and $L_2$ both give similar Type I error rates slightly below 0.05, but $L_2$ has a better rate for the Graph-based test.
+
+Under the mean shift scenario, all three tests have the same power for both distance metrics.
+
+Under the covariance shift scenario, $L_2$ gives higher power for the energy distance and graph-based tests, with a larger difference of 0.05 for the energy distance test.
+
+Overall, changing the distance metric does not affect our findings from Question 2 much, but $L_2$ seems to do slightly better at detecting covariance differences.
+
+```{r}
+results_L1["Hotelling", ] == results_L2["Hotelling", ]
+```
+
+Hotelling's $T^2$ gives the same results for both distance metrics, which makes sense because it uses the sample means and covariances instead of the distances between observations. The energy distance and graph-based test statistics do depend on the distance metric, so they may give different results.
+
+
+## AI Use Ackowledgement
+
+ChatGPT was used to debug simulation code and teach us how to make graphs and visualizations clearer (such as legend location and graph size).

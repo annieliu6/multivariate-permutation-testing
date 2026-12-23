@@ -1,0 +1,30 @@
+Package: MultivPermTests
+Type: Package
+Title: Multivariate Two-Sample Permutation Tests
+Version: 0.1.0
+Authors@R: c(
+    person(
+      "Zhiyou", "Liu",
+      email = "zhiyou.liu@gmail.com",
+      role = c("aut", "cre")
+    ),
+    person(
+      "Dingming", "Yang",
+      email = "dy15@illinois.edu",
+      role = c("aut")
+    )
+  )
+Description: Implements three multivariate two-sample permutation tests 
+    using energy distance, a graph-based statistic, and 
+    Hotelling's T-squared statistic. Also provides functions for 
+    summarizing and plotting test results and conducting simulation studies.
+License: GPL-3
+Encoding: UTF-8
+Imports: stats, graphics
+Config/roxygen2/version: 8.1.2
+RoxygenNote: 7.3.2
+NeedsCompilation: no
+Packaged: 2026-12-13 20:49:58 UTC; zhiyo
+Author: Zhiyou Liu [aut, cre],
+  Dingming Yang [aut]
+Maintainer: Zhiyou Liu <zhiyou.liu@gmail.com>

@@ -1,0 +1,309 @@
+---
+title: "Question 4 Report - Palmer Penguins"
+output: html_document
+author: "Annie Liu, teammate Dingming Yang"
+date: "2026-11-14"
+---
+
+<style>
+body {font-size: 13px;}
+h2 {font-size: 24px;}
+h3 {font-size: 20px;}
+h4 {font-size: 16px;}
+p {margin-bottom: 5px;}
+pre {font-size: 10px; padding: 5px;}
+table {font-size: 11px;}
+</style>
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.width=8, fig.height=2.5, 
+                      out.width="70%", out.height="50%", fig.align="center")
+```
+
+```{r seed}
+set.seed(653750119)
+```
+
+```{r functions}
+EBT <- function(dst, ix, sizes) {
+  n <- sizes[1]
+  m <- sizes[2]
+  ii <- ix[1:n]
+  jj <- ix[(n+1):(n+m)]
+
+  w <- n * m / (n + m)
+  m12 <- mean(dst[ii, jj])
+  m11 <- mean(dst[ii, ii])
+  m22 <- mean(dst[jj, jj])
+
+  return(w * (2 * m12 - m11 - m22))
+}
+
+GBT <- function(dst, ix, sizes, Q=NULL) {
+  n <- sizes[1]
+  m <- sizes[2]
+
+  dst <- dst[ix, ix]
+  labels <- c(rep(1, n), rep(2, m))
+  
+  if (is.null(Q)) Q <- median(dst[upper.tri(dst)])
+
+  edges <- upper.tri(dst) & (dst <= Q)
+  same <- outer(labels, labels, "==")
+  
+  if (sum(edges) == 0) stop("No edges found")
+
+  return(sum(edges & same) / sum(edges))
+}
+
+HT <- function(z, ix, sizes) {
+  n <- sizes[1]
+  m <- sizes[2]
+
+  x <- z[ix[1:n], , drop=FALSE]
+  y <- z[ix[(n+1):(n+m)], , drop=FALSE]
+
+  d <- colMeans(x) - colMeans(y)
+  S <- ((n-1)*cov(x) + (m-1)*cov(y)) / (n+m-2)
+
+  return(as.numeric(n*m/(n+m) * t(d) %*% solve(S) %*% d))
+}
+
+perm_test <- function(x, y, alpha=0.05, B=1000, Q=NULL) {
+  x <- as.matrix(x)
+  y <- as.matrix(y)
+  
+  if (ncol(x) != ncol(y) || nrow(x) < 2 || nrow(y) < 2 || !all(is.finite(x)) || !all(is.finite(y)) ||
+      length(alpha) != 1 || !is.finite(alpha) || alpha <= 0 || alpha >= 1 || 
+      length(B) != 1 || !is.finite(B) || B < 1 || B != floor(B))
+    stop("Invalid Input")
+  
+  z <- rbind(x, y)
+  n <- nrow(z)
+  ix <- 1:n
+  sizes <- c(nrow(x), nrow(y))
+  dst <- as.matrix(dist(z))
+
+  T0 <- c(EBT(dst, ix, sizes), GBT(dst, ix, sizes, Q), HT(z, ix, sizes))
+
+  TPerm <- matrix(0, B, 3)
+  for (b in 1:B) {
+    permindex <- sample(ix)
+    TPerm[b, ] <- c(EBT(dst, permindex, sizes), GBT(dst, permindex, sizes, Q), HT(z, permindex, sizes))
+  }
+
+  P <- numeric(3)
+  for (j in 1:3)
+    P[j] <- mean(c(T0[j], TPerm[, j]) >= T0[j])
+
+  decision <- P < alpha
+  
+  names(T0) <- colnames(TPerm) <- names(P) <- names(decision) <- c("Energy", "Graph", "Hotelling")
+
+  result <- list(statistic=T0, perm=TPerm, p.value=P, decision=decision)
+  class(result) <- "perm_test"
+  
+  return(result)
+}
+
+plot.perm_test <- function(x) {
+  par(mfrow=c(1, 3))
+
+  for (j in 1:3) {
+    hist(x$perm[, j], main=colnames(x$perm)[j], xlab="Test Statistic", xlim=range(c(x$perm[, j], x$statistic[j])))
+    abline(v=x$statistic[j], col="red", lwd=2)
+  }
+
+  par(mfrow=c(1, 1))
+}
+
+summary.perm_test <- function(x) {
+  result <- data.frame(Statistic = x$statistic, PermMean = colMeans(x$perm), PermSD = apply(x$perm, 2, sd),
+                       PValue = x$p.value, Reject = x$decision)
+  return(result)
+}
+
+print.perm_test <- function(x) {
+  result <- data.frame(PValue = x$p.value, Decision = ifelse(x$decision, "Reject H0", "Fail to reject H0"))
+
+  print(result)
+}
+```
+
+
+
+## Research question
+
+Do Adélie penguins from Dream Island and Torgersen Island differ in their physical characteristics when we consider bill length, bill depth, flipper length, and body mass together?
+
+
+### Data preparation
+
+```{r}
+library(palmerpenguins)
+data(penguins)
+
+adelie <- subset(penguins, species == "Adelie" & island %in% c("Dream", "Torgersen"))
+
+adelie <- adelie[, c("island", "bill_length_mm", "bill_depth_mm", "flipper_length_mm", "body_mass_g")]
+adelie <- na.omit(adelie)
+```
+
+We used the Palmer Penguins dataset (Horst et al., 2020) to compare four physical measurements of Adélie penguins from Dream and Torgersen Islands. After removing one penguin with missing measurements, we had 56 penguins from Dream and 51 from Torgersen.
+
+
+### Exploratory data analysis
+
+```{r}
+adelie$island <- droplevels(adelie$island)
+
+par(mfrow = c(1, 4))
+
+titles <- c("Bill Length (mm)", "Bill Depth (mm)", "Flipper Length (mm)", "Body Mass (g)")
+
+for (i in 1:4) {
+  boxplot(adelie[[i + 1]] ~ adelie$island, main = titles[i], names = c("Dream", "Torgersen"),
+          col = c("lightblue", "lightgreen"), xlab = "", ylab = "")
+}
+
+par(mfrow = c(1, 1))
+```
+
+The boxplots show small differences between the two islands, but they only compare one measurement at a time. Since the measurements have different units and scales, we put them on a common scale before comparing the two groups so that our distance comparisons would not be dominated by any single measurement.
+
+```{r}
+adelie_scaled <- scale(adelie[, -1])
+
+X <- adelie_scaled[adelie$island == "Dream", ]
+Y <- adelie_scaled[adelie$island == "Torgersen", ]
+```
+
+
+## Permutation testing
+
+We used our three permutation tests to see whether the physical characteristics of penguins differ between the two islands. We randomly shuffled the island labels 1,000 times to see whether the differences we observed could reasonably occur by chance.
+
+```{r}
+result <- perm_test(X, Y, 0.05, 1000)
+
+plot(result)
+```
+
+The red lines represent the differences we observed in our data. For all three tests, the red lines are in the range of many of the shuffled results, which suggests that the observed differences between the two islands are not unusual.
+
+```{r}
+print(result)
+```
+
+The energy distance test looks for overall differences between the two groups, the graph-based test looks at whether penguins from the same island tend to be grouped together, and Hotelling's T-squared compares their average measurements.
+
+Although the three tests detect differences in different ways, none of them found enough evidence of a difference between the two islands.
+
+
+## Additional Analysis
+
+### Comparisons by sex
+
+```{r, include=FALSE}
+measurements <- names(adelie)[-1]
+
+adelie_sex <- subset(penguins, species == "Adelie" & island %in% c("Dream", "Torgersen"))
+adelie_sex <- na.omit(adelie_sex[, c("island", "sex", measurements)])
+
+table(adelie_sex$island, adelie_sex$sex)
+
+z <- scale(adelie_sex[, measurements])
+
+dm <- z[adelie_sex$island == "Dream" & adelie_sex$sex == "male", ]
+df <- z[adelie_sex$island == "Dream" & adelie_sex$sex == "female", ]
+tm <- z[adelie_sex$island == "Torgersen" & adelie_sex$sex == "male", ]
+tf <- z[adelie_sex$island == "Torgersen" & adelie_sex$sex == "female", ]
+
+perm_test(dm, df)
+perm_test(tm, tf)
+perm_test(dm, tm)
+perm_test(df, tf)
+```
+
+Since males and females may have different physical characteristics, we wanted to see whether combining them could hide differences between the two islands. We first compared males and females within each island and then compared penguins of the same sex across the two islands.
+
+We found significant differences between males and females within both islands. However, even when we compared males and females separately across islands, we still did not find significant island differences.
+
+### Relative body size
+
+```{r, include=FALSE}
+size_data <- adelie_sex
+size_data$size_score <- NA
+size_data$size_band <- NA
+
+for (s in c("female", "male")) {
+  rows <- size_data$sex == s
+
+  scores <- rowMeans(scale(size_data[rows, measurements]))
+
+  size_data$size_score[rows] <- scores
+  size_data$size_band[rows] <- as.character(cut(scores,
+                                                breaks = c(-Inf, quantile(scores, c(1/3, 2/3)), Inf),
+                                                labels = c("Small", "Middle", "Large")))
+}
+```
+
+We also wanted to see whether one island had a higher proportion of larger penguins. Since males and females differ in physical characteristics, we put the four measurements on a common scale within each sex and averaged them to give each penguin a relative body-size score. Then we divided the penguins of each sex into three size groups based on their scores: small, medium, and large.
+
+```{r, include=FALSE}
+islands <- size_data$island
+large <- size_data$size_band == "Large"
+
+obs_diff <- mean(large[islands == "Torgersen"]) - mean(large[islands == "Dream"])
+
+B_size <- 10000
+perm_diff <- numeric(B_size)
+
+for (b in 1:B_size) {
+  for (s in c("female", "male")) {
+    rows <- size_data$sex == s
+    islands[rows] <- sample(islands[rows])
+  }
+
+  perm_diff[b] <- mean(large[islands == "Torgersen"]) - mean(large[islands == "Dream"])
+}
+
+(1 + sum(abs(perm_diff) >= abs(obs_diff) - 1e-12)) / (B_size + 1) # p-value
+```
+
+```{r}
+par(mfrow = c(1, 2))
+
+breaks <- pretty(range(size_data$size_score), n = 8)
+
+for (island in c("Dream", "Torgersen")) {
+  rows <- size_data$island == island
+
+  hist(size_data$size_score[rows], breaks = breaks, col = "lightblue",
+       main = island, xlab = "Relative Body-Size Score", ylab = "Penguin Count")
+
+  hist(size_data$size_score[rows & large], breaks = breaks, col = "orange", add = TRUE)
+
+  legend("topleft", legend = c("Other", "Large"), fill = c("lightblue", "orange"), bty = "n")
+}
+
+par(mfrow = c(1, 1))
+```
+
+Torgersen had a higher proportion of large penguins (40.4%) than Dream (27.3%), but we did not find enough evidence that this pattern goes beyond our sample (p-value = 0.210).
+
+
+## Conclusion and Limitations
+
+Overall, although males and females differed in their physical characteristics, none of our analyses found significant evidence of differences between the two islands. However, we only looked at four physical measurements and did not consider other factors such as age or year. We also had fewer penguins to compare after separating them by sex, which could make smaller differences harder to detect. Our results do not mean that penguins from the two islands are identical.
+
+#### References
+
+Horst, A. M., Hill, A. P., & Gorman, K. B. (2020).
+*palmerpenguins: Palmer Archipelago (Antarctica) penguin data.*
+https://doi.org/10.5281/zenodo.3960218
+
+#### AI Use Acknowledgement
+
+ChatGPT was used to debug R code, format graphs better, and check the report for errors.
